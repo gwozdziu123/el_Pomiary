@@ -39,10 +39,7 @@ Po instalacji aplikacja działa w pełni offline (także eksport PDF/Excel).
   Ten plik wczytasz na innym urządzeniu: Projekty lub Ustawienia → **Wczytaj kopię z pliku**.
 - Pojedynczy projekt: ekran projektu → menu ⋮ → **Zapisz kopię projektu**.
 
-## Aktualizacja aplikacji
 
-Po zmianie plików zwiększ numer w `sw.js` (`const VERSION = 'el-pomiary-v1.5.0'`) i wgraj folder ponownie.
-Telefon pobierze nową wersję przy kolejnym uruchomieniu (czasem potrzebne jest drugie uruchomienie).
 
 ## Struktura
 
