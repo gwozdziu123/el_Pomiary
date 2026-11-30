@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const E = window.EP;
-  const APP_VERSION = '1.4.3';
+  const APP_VERSION = '1.5.0';
   const $ = (s, el) => (el || document).querySelector(s);
   const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -20,6 +20,7 @@
     bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
     cable: '<path d="M4 18c4 0 4-12 8-12s4 12 8 12"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="18" r="1.6"/>',
     wave: '<path d="M3 12c1.5-4 3-4 4.5 0s3 4 4.5 0 3-4 4.5 0 3 4 4.5 0"/>',
+    earth: '<path d="M12 3v9M5 12h14M8 16h8M10.5 20h3"/>',
     edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
     trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
@@ -177,7 +178,7 @@
     if (kind === 'docx') return loadScript('lib/docx.min.js');
     return loadScript('lib/jspdf.umd.min.js').then(() => loadScript('lib/jspdf.plugin.autotable.min.js')).then(() => loadScript('fonts/fonts.js'));
   }
-  function docOrder(p) { return ['loop', 'iso', 'rcd'].filter(t => E.getDoc(p, t)); }
+  function docOrder(p) { return E.DOC_ORDER.filter(t => E.getDoc(p, t)); }
   async function doExport(kind, types) {
     const p = S.project;
     await flush();
@@ -260,6 +261,8 @@
     if (loop) { const s = E.loopStats(loop); total += s.total; neg += s.neg + s.isoNeg; empty += s.empty + s.isoEmpty; }
     const rcd = E.getDoc(p, 'rcd');
     if (rcd) { const s = rcdStats(rcd); total += s.total; neg += s.neg; empty += s.empty; }
+    const earth = E.getDoc(p, 'earth');
+    if (earth) { const s = E.earthStats(earth); total += s.total; neg += s.neg + s.lpsNeg; empty += s.empty; }
     if (!total) return { cls: 's-new', label: 'Nowy', total };
     if (neg) return { cls: 's-neg', label: 'Wyniki negatywne', total };
     if (empty) return { cls: 's-w_trakcie', label: 'W trakcie', total };
@@ -341,11 +344,12 @@
   /* =====================================================================
      PROJEKT
      ===================================================================== */
-  const DOC_ICON = { loop: 'bolt', iso: 'cable', rcd: 'wave' };
+  const DOC_ICON = { loop: 'bolt', iso: 'cable', rcd: 'wave', earth: 'earth' };
   const DOC_DESC = {
     loop: 'Grupy pomieszczeń, pomiary 1F / 3F / 3FN, ocena Zs ≤ Za',
     iso: 'Generowany z pętli zwarcia (OK → >100)',
-    rcd: 'Czas i prąd wyzwolenia, ocena 0,5·IΔn ≤ IΔ ≤ IΔn'
+    rcd: 'Czas i prąd wyzwolenia, ocena 0,5·IΔn ≤ IΔ ≤ IΔn',
+    earth: 'Uziomy i złącza kontrolne, ocena R zm · k ≤ R dop, oględziny instalacji odgromowej'
   };
   function docSummary(p, t) {
     const loop = E.getDoc(p, 'loop');
@@ -354,6 +358,10 @@
       if (!loop) return { s: 'Wymaga pętli zwarcia' };
       const st = E.loopStats(loop);
       return { s: 'Z pętli zwarcia · ' + st.total + ' obwodów', r: st.total ? (st.isoNeg ? 'Negatywna' : st.isoEmpty ? null : 'Pozytywna') : undefined };
+    }
+    if (t === 'earth') {
+      const d = E.getDoc(p, 'earth'), st = E.earthStats(d);
+      return { s: st.total + ' pkt' + (E.lpsOn(d) ? ' · z instalacją odgromową' : ''), r: st.total ? (st.neg || st.lpsNeg ? 'Negatywna' : st.empty ? null : 'Pozytywna') : (st.lpsNeg ? 'Negatywna' : undefined) };
     }
     const st = rcdStats(E.getDoc(p, 'rcd'));
     return { s: st.total + ' pom.', r: st.total ? (st.neg ? 'Negatywna' : st.empty ? null : 'Pozytywna') : undefined };
@@ -364,7 +372,7 @@
     if (p.checkedBy) { const cur = S.settings.executors.find(x => x.id === p.checkedBy.id); if (cur) p.checkedBy = clone(cur); }
   }
   function funcPills(i) {
-    return [['iso', 'izolacja'], ['loop', 'pętla'], ['rcd', 'RCD']].filter(f => i[f[0]]).map(f => '<span class="pill info">' + f[1] + '</span>').join(' ');
+    return [['iso', 'izolacja'], ['loop', 'pętla'], ['rcd', 'RCD'], ['earth', 'uziemienia']].filter(f => i[f[0]]).map(f => '<span class="pill info">' + f[1] + '</span>').join(' ');
   }
   function viewProject() {
     const p = S.project;
@@ -421,9 +429,9 @@
 
     /* dokumenty pomiarowe */
     const order = docOrder(p);
-    const missing = ['loop', 'iso', 'rcd'].filter(t => !E.getDoc(p, t));
+    const missing = E.DOC_ORDER.filter(t => !E.getDoc(p, t));
     h += '<div class="sec-title">Pomiary</div><div class="card">';
-    if (missing.length) h += '<div class="sec-head"><h3>' + order.length + ' z 3</h3><button class="btn-add" data-act="adddoc">' + ic('plus') + 'Dodaj</button></div>';
+    if (missing.length) h += '<div class="sec-head"><h3>' + order.length + ' z ' + E.DOC_ORDER.length + '</h3><button class="btn-add" data-act="adddoc">' + ic('plus') + 'Dodaj</button></div>';
     if (!order.length) h += '<div class="empty-sm" style="border-bottom:0">Dodaj dokumenty, które chcesz wykonać w tym projekcie.</div>';
     order.forEach(t => {
       const s = docSummary(p, t);
@@ -553,7 +561,7 @@
     }
   }
   function chooseDoc(p) {
-    const missing = ['loop', 'iso', 'rcd'].filter(t => !E.getDoc(p, t));
+    const missing = E.DOC_ORDER.filter(t => !E.getDoc(p, t));
     const sh = openSheet({ title: 'Dodaj dokument' });
     sh.body.innerHTML = '<div class="choose" style="padding-bottom:8px">' + missing.map(t => '<button data-t="' + t + '"><span class="ci">' + ic(DOC_ICON[t]) + '</span><span><b>' + esc(E.DOC_TYPES[t].short) + '</b><small>' + esc(DOC_DESC[t]) + '</small></span></button>').join('') + '</div>';
     sh.body.onclick = async e => {
@@ -562,7 +570,7 @@
       if (t === 'iso' && !E.getDoc(p, 'loop')) { p.docs.push(E.newDoc('loop')); toast('Dodano też pętlę zwarcia – izolacja jest z niej generowana', 3500); }
       else toast('Dodano dokument');
       p.docs.push(E.newDoc(t));
-      p.docs.sort((x, y) => ['loop', 'iso', 'rcd'].indexOf(x.type) - ['loop', 'iso', 'rcd'].indexOf(y.type));
+      p.docs.sort((x, y) => E.DOC_ORDER.indexOf(x.type) - E.DOC_ORDER.indexOf(y.type));
       await saveProject(true); sh.close(); viewProject();
     };
   }
@@ -585,6 +593,8 @@
         c.date = E.today();
         (E.getDoc(c, 'loop') || { groups: [] }).groups.forEach(g => g.measurements.forEach(m => m.rows.forEach(r => { r.Ik = r.Zs = r.U = ''; r.iso = 'OK'; r.isoVals = {}; })));
         ((E.getDoc(c, 'rcd') || {}).rows || []).forEach(r => { r.t = r.I = ''; });
+        const ce = E.getDoc(c, 'earth');
+        if (ce) { (ce.rows || []).forEach(r => { r.R = ''; r.state = 'OK'; }); if (ce.lps) { ce.lps.checks = {}; ce.lps.notes = ''; } }
       }
       await DB.saveProject(c); S.project = c;
       toast('Utworzono kopię projektu');
@@ -1038,9 +1048,185 @@
   }
 
   /* =====================================================================
+     DOKUMENT: UZIEMIENIA I INSTALACJA ODGROMOWA
+     ===================================================================== */
+  function earthDefaults(d) {
+    d.rows = d.rows || [];
+    if (!d.method) d.method = E.EARTH_METHODS[0];
+    if (!d.soil) d.soil = 'suchy';
+    if (d.k == null || d.k === '') d.k = '1';
+    d.lps = Object.assign({ present: false, cls: '', checks: {}, notes: '' }, d.lps || {});
+    d.lps.checks = d.lps.checks || {};
+    return d;
+  }
+  function viewEarth() {
+    const p = S.project, d = earthDefaults(E.getDoc(p, 'earth'));
+    setTop('Uziemienia', { back: '#/p/' + p.id, sub: E.projectTitle(p), menu: true });
+    onTopMenu(() => docMenu('earth'));
+    const st = E.earthStats(d);
+    let pills = '<span class="pill info">' + st.total + ' pkt</span>';
+    if (st.pos) pills += '<span class="pill ok">Pozytywne: ' + st.pos + '</span>';
+    if (st.neg) pills += '<span class="pill bad">Negatywne: ' + st.neg + '</span>';
+    if (st.empty) pills += '<span class="pill warn">Niekompletne: ' + st.empty + '</span>';
+    if (st.lpsNeg) pills += '<span class="pill bad">Usterki instalacji odgromowej: ' + st.lpsNeg + '</span>';
+    let h = '<div class="card card-pad"><div class="pills">' + pills + '</div></div>' + exportBar();
+
+    /* warunki pomiaru */
+    h += '<div class="sec-title">Warunki pomiaru</div><div class="card card-pad">' +
+      '<div class="field"><label for="e-meth">Metoda pomiaru (domyślna dla nowych punktów)</label><select class="inp" id="e-meth" data-e="method">' +
+      E.EARTH_METHODS.concat(E.EARTH_METHODS.indexOf(d.method) < 0 ? [d.method] : []).map(m => '<option' + (m === d.method ? ' selected' : '') + '>' + esc(m) + '</option>').join('') + '</select></div>' +
+      '<div class="field"><label>Stan gruntu</label><div class="segp">' + E.SOIL_STATES.map(v => '<button type="button" data-soil="' + v + '" class="' + (d.soil === v ? 'on' : '') + '">' + v.charAt(0).toUpperCase() + v.slice(1) + '</button>').join('') + '</div></div>' +
+      '<div class="field" style="margin:0"><label for="e-k">Współczynnik poprawkowy k</label>' + decInput('id="e-k" data-e="k"', d.k, '1,0') +
+      '<div class="hint">R = R zm · k. Współczynnik uwzględnia wilgotność gruntu w dniu pomiaru – przy gruncie suchym k = 1,0; przy wilgotnym lub mokrym wpisz wartość wg przyjętej metodyki.</div></div></div>';
+
+    /* instalacja odgromowa */
+    const L = d.lps;
+    h += '<div class="sec-title">Instalacja odgromowa</div><div class="card card-pad">' +
+      '<div class="field"' + (L.present ? '' : ' style="margin:0"') + '><label>Obiekt ma instalację odgromową</label><div class="segp">' +
+      [['0', 'Brak'], ['1', 'Jest']].map(o => '<button type="button" data-lps="' + o[0] + '" class="' + ((L.present ? '1' : '0') === o[0] ? 'on' : '') + '">' + o[1] + '</button>').join('') + '</div>' +
+      (L.present ? '' : '<div class="hint">Zaznacz „Jest”, żeby dodać oględziny instalacji odgromowej do protokołu i sprawozdania.</div>') + '</div>';
+    if (L.present) {
+      h += '<div class="field"><label>Klasa LPS</label><div class="segp">' + [''].concat(E.LPS_CLASSES).map(c => '<button type="button" data-cls="' + c + '" class="' + ((L.cls || '') === c ? 'on' : '') + '">' + (c || '—') + '</button>').join('') + '</div></div>' +
+        '<div class="field-row" style="margin-bottom:10px"><span class="flabel grow" style="margin:0">Oględziny</span><button type="button" class="btn ghost sm" data-act="lpsall">Wszystkie bez zastrzeżeń</button></div>';
+      E.LPS_CHECKS.forEach(c => {
+        const v = L.checks[c.id] || '';
+        h += '<div class="field-row" style="margin:0 0 8px"><span class="grow" style="font-size:15px">' + esc(c.label) + '</span><div class="segp iso fit" data-lc="' + c.id + '">' +
+          ['OK', 'NOK'].map(x => '<button type="button" data-v="' + x + '" class="' + (v === x ? 'on' : '') + '">' + x + '</button>').join('') + '</div></div>';
+      });
+      h += '<div class="hint" style="margin:0 0 12px">Nieoznaczone pozycje trafią do protokołu jako „nie sprawdzano”. Ponowne dotknięcie wybranej opcji ją czyści.</div>' +
+        '<div class="field" style="margin:0"><label for="e-notes">Uwagi (opcjonalnie)</label><textarea class="inp" id="e-notes" data-e="notes" rows="2" placeholder="np. opis stwierdzonych usterek">' + esc(L.notes || '') + '</textarea></div>';
+    }
+    h += '</div>';
+
+    /* punkty pomiarowe */
+    if (!(S.settings.earthKinds || []).length) h += '<a class="banner" href="#/settings">' + ic('warn') + '<span><b>Dodaj rodzaje uziemień</b> w Ustawieniach.</span></a>';
+    h += '<div class="sec-title">Pomiary</div><div class="card"><div class="sec-head"><h3>Uziomy i złącza kontrolne</h3><button class="btn-add" data-act="add">' + ic('plus') + 'Dodaj</button></div>';
+    if (!d.rows.length) h += '<div class="empty">' + ic('earth') + '<p>Brak pomiarów.<br>Dodaj pierwszy przyciskiem „Pomiar”.</p></div>';
+    d.rows.forEach((r, i) => {
+      const c = E.calcEarth(d, r);
+      h += '<button class="row" data-act="edit" data-id="' + r.id + '"><span class="lp">' + (i + 1) + '</span><div class="row-main"><div class="row-title">' + esc(r.name || '(bez nazwy)') + '</div>' +
+        '<div class="row-sub">' + esc(r.kind || 'Brak rodzaju') + ' · R = ' + (E.fmt(c.R, 2) || '—') + ' Ω · R dop ' + (E.fmt(c.Rdop) || '—') + ' Ω' + (r.state === 'NOK' ? ' · <span class="neg-txt">oględziny NOK</span>' : '') + '</div></div>' + pill(c.result) + '</button>';
+    });
+    h += '</div><p class="hint" style="margin:0 4px">Ocena pozytywna, gdy R = R zm · k ≤ R dop i oględziny punktu są bez zastrzeżeń. Uziemienia odgromowe mierz przy rozłączonym złączu kontrolnym.</p>';
+    h += '<button class="fab" data-act="add">' + ic('plus') + 'Pomiar</button>';
+    view().innerHTML = h;
+
+    view().oninput = e => {
+      const t = e.target;
+      if (t.dataset.e === 'k') { validateDec(t); d.k = t.value.trim(); saveProject(); }
+      if (t.dataset.e === 'notes') { d.lps.notes = t.value; saveProject(); }
+    };
+    view().onchange = e => {
+      const t = e.target;
+      if (t.dataset.e === 'method') { d.method = t.value; saveProject(); }
+      if (t.dataset.e === 'k') refresh();
+    };
+    view().onclick = e => {
+      const sb = e.target.closest('[data-soil]');
+      if (sb) { d.soil = sb.dataset.soil; saveProject(); return refresh(); }
+      const lb = e.target.closest('[data-lps]');
+      if (lb) { d.lps.present = lb.dataset.lps === '1'; saveProject(); return refresh(); }
+      const cb = e.target.closest('[data-cls]');
+      if (cb) { d.lps.cls = cb.dataset.cls; saveProject(); return refresh(); }
+      const vb = e.target.closest('[data-lc] [data-v]');
+      if (vb) { const id = vb.closest('[data-lc]').dataset.lc; d.lps.checks[id] = d.lps.checks[id] === vb.dataset.v ? '' : vb.dataset.v; saveProject(); return refresh(); }
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      if (b.dataset.act === 'lpsall') { E.LPS_CHECKS.forEach(c => { d.lps.checks[c.id] = 'OK'; }); saveProject(); return refresh(); }
+      if (b.dataset.act === 'pdf' || b.dataset.act === 'xlsx') return doExport(b.dataset.act, ['earth']);
+      if (b.dataset.act === 'add') return openEarth(d, null);
+      if (b.dataset.act === 'edit') return openEarth(d, b.dataset.id);
+    };
+  }
+  function openEarth(d, id, prefill) {
+    const isNew = !id;
+    const kinds = S.settings.earthKinds || [];
+    const src = id ? d.rows.find(r => r.id === id) : null;
+    let r;
+    if (src) r = clone(src);
+    else {
+      const last = d.rows[d.rows.length - 1];
+      const pf = prefill || (last ? { kind: last.kind, Rdop: last.Rdop, method: last.method, name: E.nextName(last.name) } : {});
+      r = E.newEarthRow(kinds[0] || null, d.method);
+      if (pf.kind !== undefined) { r.kind = pf.kind; r.Rdop = pf.Rdop; }
+      if (pf.method) r.method = pf.method;
+      r.name = pf.name && pf.name !== (last && last.name) ? pf.name : '';
+    }
+    const sh = openSheet({ title: isNew ? 'Nowy pomiar uziemienia' : 'Edycja pomiaru uziemienia · Lp. ' + (d.rows.findIndex(x => x.id === id) + 1) });
+    function kindOpts() {
+      const cur = kinds.find(k => k.name === r.kind);
+      let h = '<option value="">Wybierz…</option>';
+      kinds.forEach(k => { h += '<option value="' + k.id + '"' + (cur && cur.id === k.id ? ' selected' : '') + '>' + esc(k.name) + ' · R dop ' + esc(E.show(k.Rdop)) + ' Ω</option>'; });
+      if (r.kind && !cur) h += '<option value="__cur" selected>' + esc(r.kind) + ' (zapisany)</option>';
+      return h;
+    }
+    function methOpts() {
+      return E.EARTH_METHODS.concat(r.method && E.EARTH_METHODS.indexOf(r.method) < 0 ? [r.method] : []).map(m => '<option' + (m === r.method ? ' selected' : '') + '>' + esc(m) + '</option>').join('');
+    }
+    function resHtml() {
+      const c = E.calcEarth(d, r);
+      const cls = c.result === 'Pozytywna' ? 'ok' : c.result === 'Negatywna' ? 'bad' : '';
+      const calc = c.R !== null ? 'R = ' + E.fmt(c.Rm) + ' · ' + E.fmt(c.k) + ' = ' + E.fmt(c.R, 2) + ' Ω' : 'R = R zm · ' + E.fmt(c.k);
+      return '<div class="res-head" style="padding:12px 14px 2px">Ocena</div><div class="res-big ' + cls + '" style="padding:2px 14px 4px"><b>' + (c.result || '—') + '</b></div>' +
+        '<div class="hint" style="padding:0 14px 12px;margin:0">' + esc(calc) + (c.Rdop !== null ? ' · wymagane R ≤ ' + E.fmt(c.Rdop) + ' Ω' : ' · podaj R dop') + (r.state === 'NOK' ? ' · oględziny NOK' : '') + '</div>';
+    }
+    sh.body.innerHTML =
+      '<div class="field"><label for="u-name">Badany punkt (uziom / złącze kontrolne)</label><input class="inp" id="u-name" data-k="name" enterkeyhint="next" autocomplete="off" value="' + esc(r.name) + '" placeholder="np. Złącze kontrolne Z1"></div>' +
+      '<div class="field"><label for="u-kind">Rodzaj uziemienia</label><select class="inp" id="u-kind" data-k="kind">' + kindOpts() + '</select></div>' +
+      '<div class="two"><div class="field"><label>R zmierzona</label><div class="suffix">' + decInput('data-k="R"', r.R) + '<span>Ω</span></div></div>' +
+      '<div class="field"><label>R dop</label><div class="suffix">' + decInput('id="u-rdop" data-k="Rdop"', r.Rdop) + '<span>Ω</span></div></div></div>' +
+      '<div class="field"><label for="u-meth">Metoda pomiaru</label><select class="inp" id="u-meth" data-k="method">' + methOpts() + '</select></div>' +
+      '<div class="field"><label>Oględziny punktu (połączenia, złącze, przewód uziemiający)</label><div class="segp iso">' + ['OK', 'NOK'].map(x => '<button type="button" data-st="' + x + '" data-v="' + x + '" class="' + (r.state === x ? 'on' : '') + '">' + x + '</button>').join('') + '</div></div>' +
+      '<div class="card" style="box-shadow:none;border:1px solid var(--line)" id="ures">' + resHtml() + '</div>' +
+      (isNew ? '' : '<div class="field-row"><span class="flabel grow" style="margin:0">Kolejność</span><button type="button" class="btn ghost sm" data-act="up">' + ic('up') + 'Wyżej</button><button type="button" class="btn ghost sm" data-act="down">' + ic('down') + 'Niżej</button></div>');
+    sh.foot.innerHTML = (isNew ? '' : '<button class="btn danger-ghost icon-only" data-a="del" aria-label="Usuń pomiar">' + ic('trash') + '</button>') +
+      '<button class="btn ghost" data-a="next">Zapisz i następny</button><button class="btn primary" data-a="save">Zapisz</button>';
+    const upd = () => { $('#ures', sh.body).innerHTML = resHtml(); };
+    sh.body.onkeydown = e => nextFocus(e, sh.body);
+    sh.body.oninput = e => { const t = e.target; if (!t.dataset.k || t.tagName !== 'INPUT') return; r[t.dataset.k] = t.value; if (t.dataset.k !== 'name') validateDec(t); upd(); };
+    sh.body.onchange = e => {
+      const t = e.target;
+      if (t.dataset.k === 'kind' && t.value !== '__cur') {
+        const k = kinds.find(x => x.id === t.value);
+        r.kind = k ? k.name : '';
+        if (k) { r.Rdop = String(k.Rdop); const ri = $('#u-rdop', sh.body); ri.value = r.Rdop; validateDec(ri); }
+        upd();
+      }
+      if (t.dataset.k === 'method') r.method = t.value;
+    };
+    sh.body.onclick = e => {
+      const sb = e.target.closest('[data-st]');
+      if (sb) { r.state = sb.dataset.st; $$('[data-st]', sh.body).forEach(x => x.classList.toggle('on', x === sb)); upd(); return; }
+      const b = e.target.closest('[data-act]'); if (!b) return;
+      const i = d.rows.findIndex(x => x.id === r.id);
+      const j = b.dataset.act === 'up' ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= d.rows.length) return;
+      d.rows.splice(j, 0, d.rows.splice(i, 1)[0]);
+      saveProject(); refresh(); toast(b.dataset.act === 'up' ? 'Przeniesiono wyżej' : 'Przeniesiono niżej', 1200);
+    };
+    sh.foot.onclick = async e => {
+      const b = e.target.closest('[data-a]'); if (!b) return;
+      const a = b.dataset.a;
+      if (a === 'del') {
+        if (!(await confirmDlg('Usunąć ten pomiar?', 'Usuń', true))) return;
+        d.rows = d.rows.filter(x => x.id !== r.id); await saveProject(true); sh.close(); refresh(); toast('Pomiar usunięty'); return;
+      }
+      if (isNew) d.rows.push(r); else d.rows[d.rows.findIndex(x => x.id === r.id)] = r;
+      await saveProject(true); sh.close(); refresh();
+      toast('Zapisano', 1200);
+      if (a !== 'next') return;
+      if (!isNew) {
+        const nx = d.rows[d.rows.findIndex(x => x.id === r.id) + 1];
+        if (nx) openEarth(d, nx.id); else toast('Zapisano – to był ostatni pomiar', 2200);
+        return;
+      }
+      openEarth(d, null, { kind: r.kind, Rdop: r.Rdop, method: r.method, name: E.nextName(r.name) });
+    };
+  }
+
+  /* =====================================================================
      USTAWIENIA
      ===================================================================== */
-  const OPEN = { br: false, rcd: true, net: false };
+  const OPEN = { br: false, rcd: true, earth: false, net: false };
   async function viewSettings() {
     const s = S.settings;
     setTop('Ustawienia', { tab: 'settings' });
@@ -1048,6 +1234,7 @@
     let persisted = null;
     try { if (navigator.storage && navigator.storage.persisted) persisted = await navigator.storage.persisted(); } catch (e) { }
     s.instruments = s.instruments || [];
+    if (!s.earthKinds) s.earthKinds = E.defaultEarthKinds();
     let h = '<div class="sec-title">Dane firmy</div><div class="card card-pad"><div class="field" style="margin:0"><label for="s-co">Nagłówek protokołów i sprawozdań</label>' +
       '<textarea class="inp" id="s-co" data-co="1" rows="3" placeholder="Nazwa firmy&#10;Ulica, Miejscowość, Kod pocztowy - Imię i nazwisko">' + esc(s.company || '') + '</textarea>' +
       '<div class="hint">Pierwsza linia drukowana pogrubioną czcionką, kolejne pod nią.</div></div></div>';
@@ -1063,7 +1250,7 @@
     s.instruments.forEach(i => {
       h += '<div class="cert" data-i="' + i.id + '"><div class="two"><div class="field"><label>Nazwa / typ</label><input class="inp" data-ik="name" value="' + esc(i.name) + '" placeholder="Producent Model" autocomplete="off"></div>' +
         '<div class="field"><label>Nr seryjny</label><input class="inp" data-ik="serial" value="' + esc(i.serial) + '" placeholder="Numer seryjny" autocomplete="off"></div></div>' +
-        '<div class="field-row" style="margin-bottom:8px;flex-wrap:wrap">' + [['iso', 'Izolacja'], ['loop', 'Pętla zwarcia'], ['rcd', 'RCD']].map(f => '<label class="check" style="min-height:40px;gap:8px"><input type="checkbox" data-if="' + f[0] + '"' + (i[f[0]] ? ' checked' : '') + '>' + f[1] + '</label>').join('') +
+        '<div class="field-row" style="margin-bottom:8px;flex-wrap:wrap">' + [['iso', 'Izolacja'], ['loop', 'Pętla zwarcia'], ['rcd', 'RCD'], ['earth', 'Uziemienia']].map(f => '<label class="check" style="min-height:40px;gap:8px"><input type="checkbox" data-if="' + f[0] + '"' + (i[f[0]] ? ' checked' : '') + '>' + f[1] + '</label>').join('') +
         '<span class="grow"></span><button type="button" class="icon-btn" style="color:var(--danger)" data-act="idel" aria-label="Usuń przyrząd">' + ic('trash') + '</button></div></div>';
     });
     h += '</div></div>';
@@ -1082,6 +1269,13 @@
         '<td class="act"><button class="icon-btn" data-act="rdel" aria-label="Usuń">' + ic('trash') + '</button></td></tr>').join('') +
       '</tbody></table><button class="btn ghost block" style="margin-top:10px" data-act="radd">' + ic('plus') + 'Dodaj typ</button>' +
       '<div class="hint">W protokole w kolumnie „Dane” pojawi się np. „25A 30mA”. Typowo t max = 300 ms (RCD ogólny), 500 ms (selektywny).</div></div></details>';
+
+    h += '<details class="card" data-open="earth"' + (OPEN.earth ? ' open' : '') + '><summary>Rodzaje uziemień (' + s.earthKinds.length + ')</summary><div class="body">' +
+      '<table class="set-table"><thead><tr><th>Rodzaj</th><th>R dop [Ω]</th><th></th></tr></thead><tbody>' +
+      s.earthKinds.map(k => '<tr data-ek="' + k.id + '"><td><input class="inp" data-k="name" value="' + esc(k.name) + '" autocomplete="off"></td><td>' + decInput('data-k="Rdop"', k.Rdop) + '</td>' +
+        '<td class="act"><button class="icon-btn" data-act="edel" aria-label="Usuń">' + ic('trash') + '</button></td></tr>').join('') +
+      '</tbody></table><div class="two" style="margin-top:10px"><button class="btn ghost" data-act="eadd">' + ic('plus') + 'Dodaj</button><button class="btn ghost" data-act="ereset">Przywróć domyślne</button></div>' +
+      '<div class="hint">R dop jest kopiowane do pomiaru – możesz je zmienić w pojedynczym punkcie. Wartości domyślne (10 Ω) sprawdź z projektem lub wymaganiami dla obiektu; w układzie TT warunek to RA · IΔn ≤ UL (np. 50 V / 30 mA → RA ≤ 1666 Ω).</div></div></details>';
 
     const n = s.network;
     h += '<details class="card" data-open="net"' + (OPEN.net ? ' open' : '') + '><summary>Parametry sieci dla nowych projektów</summary><div class="body"><div class="two">' +
@@ -1103,6 +1297,8 @@
       const br = t.closest('[data-b]'), rt = t.closest('[data-rt]');
       if (br) { s.breakers.find(x => x.id === br.dataset.b)[t.dataset.k] = t.value; saveSettings(); }
       if (rt && t.tagName === 'INPUT') { s.rcdTypes.find(y => y.id === rt.dataset.rt)[t.dataset.k] = t.value; saveSettings(); }
+      const ek = t.closest('[data-ek]');
+      if (ek && t.dataset.k) { s.earthKinds.find(y => y.id === ek.dataset.ek)[t.dataset.k] = t.value; saveSettings(); }
       if (t.dataset.n && t.tagName === 'INPUT') { s.network[t.dataset.n] = t.value.trim(); saveSettings(); }
       if (t.dataset.co) { s.company = t.value; saveSettings(); }
       const ib = t.closest('[data-i]');
@@ -1119,7 +1315,7 @@
       const b = e.target.closest('[data-act]'); if (!b) return;
       const a = b.dataset.act;
       if (a === 'exadd') return openExecutor(null);
-      if (a === 'iadd') { s.instruments.push({ id: E.uid(), name: '', serial: '', iso: true, loop: true, rcd: true }); await saveSettings(true); await viewSettings(); const ins = $$('[data-i] [data-ik=name]'); ins[ins.length - 1].focus(); return; }
+      if (a === 'iadd') { s.instruments.push({ id: E.uid(), name: '', serial: '', iso: true, loop: true, rcd: true, earth: true }); await saveSettings(true); await viewSettings(); const ins = $$('[data-i] [data-ik=name]'); ins[ins.length - 1].focus(); return; }
       if (a === 'idel') {
         const id = b.closest('[data-i]').dataset.i, it = s.instruments.find(x => x.id === id);
         if (!(await confirmDlg('Usunąć przyrząd „' + esc(it.name || 'bez nazwy') + '”?\nIstniejące projekty zachowają jego dane.', 'Usuń', true))) return;
@@ -1131,6 +1327,9 @@
       if (a === 'breset') { if (await confirmDlg('Przywrócić domyślną listę wyłączników (B6–B63, C6–C63, PKZM0)?\nWłasne pozycje zostaną usunięte.', 'Przywróć')) { s.breakers = E.defaultBreakers(); await saveSettings(true); viewSettings(); toast('Przywrócono domyślne'); } return; }
       if (a === 'radd') { s.rcdTypes.push({ id: E.uid(), In: '', IdN: '30', tmax: '300', cls: '' }); await saveSettings(true); await viewSettings(); const ins = $$('[data-rt] input[data-k=In]'); ins[ins.length - 1].focus(); return; }
       if (a === 'rdel') { s.rcdTypes = s.rcdTypes.filter(x => x.id !== b.closest('[data-rt]').dataset.rt); await saveSettings(true); return viewSettings(); }
+      if (a === 'eadd') { s.earthKinds.push({ id: E.uid(), name: '', Rdop: '10' }); await saveSettings(true); await viewSettings(); const ins = $$('[data-ek] input[data-k=name]'); ins[ins.length - 1].focus(); return; }
+      if (a === 'edel') { s.earthKinds = s.earthKinds.filter(x => x.id !== b.closest('[data-ek]').dataset.ek); await saveSettings(true); return viewSettings(); }
+      if (a === 'ereset') { if (await confirmDlg('Przywrócić domyślne rodzaje uziemień (odgromowe, ochronne, ochronno-odgromowe – 10 Ω)?\nWłasne pozycje zostaną usunięte.', 'Przywróć')) { s.earthKinds = E.defaultEarthKinds(); await saveSettings(true); viewSettings(); toast('Przywrócono domyślne'); } return; }
       if (a === 'backup') {
         await flush();
         exportJson({ app: 'el_Pomiary', version: 1, kind: 'backup', created: new Date().toISOString(), settings: s, projects: await DB.listProjects() }, 'el_Pomiary_kopia_' + E.today() + '.json');
@@ -1206,7 +1405,7 @@
       const p = S.project;
       if (!p) { location.hash = '#/'; return; }
       const t = parts[2];
-      if (t && E.getDoc(p, t)) return ({ loop: viewLoop, iso: viewIso, rcd: viewRcd })[t]();
+      if (t && E.getDoc(p, t)) return ({ loop: viewLoop, iso: viewIso, rcd: viewRcd, earth: viewEarth })[t]();
       return viewProject();
     }
     return viewHome();
@@ -1215,7 +1414,7 @@
   function refresh() {
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
     const y = window.scrollY;
-    if (parts[0] === 'p' && S.project && parts[2] && E.getDoc(S.project, parts[2])) ({ loop: viewLoop, iso: viewIso, rcd: viewRcd })[parts[2]]();
+    if (parts[0] === 'p' && S.project && parts[2] && E.getDoc(S.project, parts[2])) ({ loop: viewLoop, iso: viewIso, rcd: viewRcd, earth: viewEarth })[parts[2]]();
     else if (parts[0] === 'p' && S.project) viewProject();
     else return render();
     window.scrollTo(0, y);

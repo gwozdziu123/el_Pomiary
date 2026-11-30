@@ -209,6 +209,41 @@
     return { id: t.id, In: t.In, IdN: t.IdN, tmax: t.tmax, cls: t.cls || '' };
   }
 
+  /* ---------- uziemienia i instalacja odgromowa ---------- */
+  const EARTH_METHODS = ['techniczna 3p', 'techniczna 4p', '3p + cęgi', 'dwucęgowa'];
+  const SOIL_STATES = ['suchy', 'wilgotny', 'mokry'];
+  const LPS_CLASSES = ['I', 'II', 'III', 'IV'];
+  /* oględziny instalacji odgromowej (PN-EN 62305-3): OK = bez zastrzeżeń, NOK = usterki, '' = nie sprawdzano */
+  const LPS_CHECKS = [
+    { id: 'air', label: 'Zwody (poziome, pionowe, iglice)' },
+    { id: 'down', label: 'Przewody odprowadzające' },
+    { id: 'tc', label: 'Złącza kontrolne (stan, oznaczenie)' },
+    { id: 'cont', label: 'Połączenia i ciągłość galwaniczna' },
+    { id: 'mech', label: 'Mocowania i stan mechaniczny' },
+    { id: 'corr', label: 'Ochrona przed korozją' },
+    { id: 'bond', label: 'Połączenia wyrównawcze' }
+  ];
+  function newEarthRow(kind, method) {
+    return { id: uid(), name: '', kind: kind ? kind.name : '', Rdop: kind ? String(kind.Rdop) : '', method: method || EARTH_METHODS[0], R: '', state: 'OK' };
+  }
+  function earthK(doc) { const k = num(doc && doc.k); return k === null ? 1 : k; }
+  /* R = R zm · k; ocena pozytywna gdy R <= R dop i oględziny punktu bez zastrzeżeń */
+  function calcEarth(doc, row) {
+    const k = earthK(doc), Rm = num(row.R), Rdop = num(row.Rdop);
+    const R = Rm === null ? null : Math.round(Rm * k * 1e6) / 1e6;
+    let result = null;
+    if (row.state === 'NOK') result = 'Negatywna';
+    else if (R !== null && Rdop !== null) result = R <= Rdop ? 'Pozytywna' : 'Negatywna';
+    return { k, Rm, R, Rdop, result };
+  }
+  function lpsOn(doc) { return !!(doc && doc.lps && doc.lps.present); }
+  function lpsBad(doc) { return lpsOn(doc) ? LPS_CHECKS.filter(c => (doc.lps.checks || {})[c.id] === 'NOK') : []; }
+  function lpsUnchecked(doc) { return lpsOn(doc) ? LPS_CHECKS.filter(c => !(doc.lps.checks || {})[c.id]) : []; }
+  function earthStats(doc) {
+    const res = ((doc && doc.rows) || []).map(r => calcEarth(doc, r).result);
+    return { total: res.length, pos: res.filter(r => r === 'Pozytywna').length, neg: res.filter(r => r === 'Negatywna').length, empty: res.filter(r => r === null).length, lpsNeg: lpsBad(doc).length };
+  }
+
   /* ---------- wykonawcy / SEP ---------- */
   function sepText(ex) {
     const certs = (ex && ex.certs) || [];
@@ -263,11 +298,20 @@
       { id: uid(), In: '63', IdN: '30', tmax: '300', cls: '' }
     ];
   }
+  /* rodzaje uziemień z wymaganą rezystancją [Ω] – edytowalne w Ustawieniach */
+  function defaultEarthKinds() {
+    return [
+      { id: uid(), name: 'Odgromowe', Rdop: '10' },
+      { id: uid(), name: 'Ochronne', Rdop: '10' },
+      { id: uid(), name: 'Ochronno-odgromowe', Rdop: '10' }
+    ];
+  }
   function defaultSettings() {
     return {
       executors: [],
       breakers: defaultBreakers(),
       rcdTypes: defaultRcdTypes(),
+      earthKinds: defaultEarthKinds(),
       network: Object.assign({}, DEFAULT_NETWORK),
       company: '',
       instruments: []
@@ -278,17 +322,21 @@
   const DOC_TYPES = {
     loop: { title: 'Pomiar impedancji pętli zwarcia', short: 'Pętla zwarcia', file: 'Petla' },
     iso: { title: 'Pomiar rezystancji izolacji', short: 'Rezystancja izolacji', file: 'Izolacja' },
-    rcd: { title: 'Pomiar zabezpieczeń różnicowo-prądowych', short: 'Różnicówki (RCD)', file: 'Roznicowo-pradowe' }
+    rcd: { title: 'Pomiar zabezpieczeń różnicowo-prądowych', short: 'Różnicówki (RCD)', file: 'Roznicowo-pradowe' },
+    earth: { title: 'Pomiar rezystancji uziemień', short: 'Uziemienia', file: 'Uziemienia' }
   };
+  const DOC_ORDER = ['loop', 'iso', 'rcd', 'earth'];
   const DOC_HEADINGS = {
     loop: '(TN-C, TN-S) Badanie ochrony przed porażeniem przez samoczynne wyłączenie',
     iso: '(TN-C, TN-S) Badanie rezystancji izolacji obwodów',
-    rcd: '(TN-C, TN-S) Badanie zabezpieczenia różnicowo prądowego'
+    rcd: '(TN-C, TN-S) Badanie zabezpieczenia różnicowo prądowego',
+    earth: 'Badanie rezystancji uziemień'
   };
   function newDoc(type) {
     const d = { id: uid(), type: type };
     if (type === 'loop') d.groups = [];
     if (type === 'rcd') d.rows = [];
+    if (type === 'earth') { d.rows = []; d.method = EARTH_METHODS[0]; d.soil = 'suchy'; d.k = '1'; d.lps = { present: false, cls: '', checks: {}, notes: '' }; }
     return d;
   }
   function newProject(settings) {
@@ -319,12 +367,13 @@
 
   window.EP = {
     uid, num, fmt, show,
-    KINDS, PHASES, ROWS_3F, ROWS_3FN, ISO_COLS, NETWORK_TYPES, DEFAULT_NETWORK, DOC_TYPES, DOC_HEADINGS,
+    KINDS, PHASES, ROWS_3F, ROWS_3FN, ISO_COLS, NETWORK_TYPES, DEFAULT_NETWORK, DOC_TYPES, DOC_HEADINGS, DOC_ORDER,
     rowKeysFor, phaseLabel, multiTitle, newRow, newMeasurement, rebuildRows, calcLoop, flattenLoop, loopStats,
     isoColsFor, isoValues, flattenIso, isoNum, isoBelow, isoResult, R_DP,
     rcdLabel, calcRcd, newRcdRow, snapRcd,
+    EARTH_METHODS, SOIL_STATES, LPS_CLASSES, LPS_CHECKS, newEarthRow, earthK, calcEarth, lpsOn, lpsBad, lpsUnchecked, earthStats,
     sepText, networkLine, docDate, uiDate, today,
-    defaultSettings, defaultBreakers, defaultRcdTypes,
+    defaultSettings, defaultBreakers, defaultRcdTypes, defaultEarthKinds,
     newDoc, newProject, getDoc, nextName, safeFile, projectTitle
   };
 })();

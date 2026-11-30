@@ -20,6 +20,19 @@
   ];
   const RCD_HEAD = ['Lp.', 'Nazwa', 'Czas wyzwolenia', 'Prąd wyzwolenia', 'Dane', 'Ocena'];
   const RCD_UNITS = ['', '', '[ms]', '[mA]', '', 'Poz/Neg'];
+  const EARTH_HEAD = ['Lp.', 'Badany punkt', 'Rodzaj uziemienia', 'Metoda', 'R zm', 'k', 'R', 'R dop', 'Oględziny', 'Ocena'];
+  const EARTH_UNITS = ['', '', '', '', '[Ω]', '-', '[Ω]', '[Ω]', 'OK/NOK', 'Poz/Neg'];
+  const EARTH_LEGEND = [
+    'Legenda',
+    '',
+    'Badany punkt : uziom lub złącze kontrolne (pomiar przy rozłączonym złączu kontrolnym)',
+    'R zm [Ω] : zmierzona rezystancja uziemienia',
+    'k - : współczynnik poprawkowy uwzględniający stan gruntu w dniu pomiaru',
+    'R [Ω] : rezystancja uziemienia po uwzględnieniu współczynnika: R = R zm · k',
+    'R dop [Ω] : wymagana (dopuszczalna) rezystancja uziemienia',
+    'Oględziny : stan połączeń, złącza kontrolnego i przewodów uziemiających (OK – bez zastrzeżeń)',
+    'Ocena : pozytywna gdy:  R <= R dop  oraz oględziny bez zastrzeżeń'
+  ];
 
   const LOOP_LEGEND = [
     'Legenda',
@@ -237,6 +250,37 @@
     return ws;
   }
 
+  function sheetEarth(wb, p, doc) {
+    const ws = wb.addWorksheet('Uziemienia');
+    const N = 10;
+    let r = xlsxHeader(ws, p, 'earth', N);
+    const headR = r;
+    r = headRows(ws, r, EARTH_HEAD, EARTH_UNITS);
+    setupSheet(ws, [4.5, 28, 16, 13, 8, 5, 8, 8, 10, 11.5], headR + ':' + (headR + 1));
+    (doc.rows || []).forEach((row, i) => {
+      const c = E.calcEarth(doc, row);
+      const red = { font: { color: { argb: 'FFC00000' }, bold: true } };
+      dataCell(ws, r, 1, i + 1);
+      dataCell(ws, r, 2, row.name || '', { alignment: { horizontal: 'left', wrapText: true } });
+      dataCell(ws, r, 3, row.kind || '');
+      dataCell(ws, r, 4, row.method || doc.method || '');
+      dataCell(ws, r, 5, c.Rm, { numFmt: '0.00' });
+      dataCell(ws, r, 6, c.k);
+      dataCell(ws, r, 7, { formula: `IF(AND(ISNUMBER(E${r}),ISNUMBER(F${r})),E${r}*F${r},"")`, result: c.R === null ? '' : c.R }, { numFmt: '0.00' });
+      dataCell(ws, r, 8, c.Rdop);
+      dataCell(ws, r, 9, row.state || '', row.state === 'NOK' ? red : null);
+      dataCell(ws, r, 10, { formula: `IF(I${r}="NOK","Negatywna",IF(AND(ISNUMBER(G${r}),ISNUMBER(H${r})),IF(G${r}<=H${r},"Pozytywna","Negatywna"),""))`, result: c.result || '' },
+        c.result === 'Negatywna' ? red : null);
+      r++;
+    });
+    r += 1;
+    EARTH_LEGEND.forEach((t, i) => {
+      if (t) { const c = ws.getCell(r, 2); c.value = t; c.font = Object.assign({}, FONT, { size: i === 0 ? 12 : 10, bold: i === 0 }); }
+      r++;
+    });
+    return ws;
+  }
+
   function buildXlsx(p, types) {
     const wb = new ExcelJS.Workbook();
     wb.creator = 'el_Pomiary';
@@ -246,6 +290,7 @@
       if (t === 'loop' && loop) sheetLoop(wb, p, loop);
       if (t === 'iso' && loop) sheetIso(wb, p, loop);
       if (t === 'rcd') { const d = E.getDoc(p, 'rcd'); if (d) sheetRcd(wb, p, d); }
+      if (t === 'earth') { const d = E.getDoc(p, 'earth'); if (d) sheetEarth(wb, p, d); }
     });
     return wb.xlsx.writeBuffer().then(buf => new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   }
@@ -385,6 +430,39 @@
     }));
     legend(doc, RCD_LEGEND, doc.lastAutoTable.finalY + 8);
   }
+  function pdfEarth(doc, p, d) {
+    const y = pdfHeader(doc, p, 'earth');
+    const body = (d.rows || []).map((row, i) => {
+      const c = E.calcEarth(d, row);
+      return [i + 1, { content: row.name || '', styles: { halign: 'left' } }, row.kind || '', row.method || d.method || '', E.fmt(c.Rm), E.fmt(c.k), E.fmt(c.R, 2), E.fmt(c.Rdop),
+        row.state === 'NOK' ? { content: 'NOK', styles: { textColor: [192, 0, 0], fontStyle: 'bold' } } : (row.state || ''), c.result || ''];
+    });
+    doc.autoTable(Object.assign({}, baseTable, {
+      startY: y, head: headFor(EARTH_HEAD, EARTH_UNITS), body: body,
+      columnStyles: { 0: { cellWidth: 8 }, 1: { cellWidth: 40 }, 2: { cellWidth: 24 }, 3: { cellWidth: 24 }, 4: { cellWidth: 13 }, 5: { cellWidth: 8 }, 6: { cellWidth: 13 }, 7: { cellWidth: 13 }, 8: { cellWidth: 17 }, 9: { cellWidth: 20 } },
+      didParseCell: data => redNeg(data, 9)
+    }));
+    let yy = doc.lastAutoTable.finalY + 8;
+    if (E.lpsOn(d)) {
+      const st = { OK: 'bez zastrzeżeń', NOK: 'stwierdzono usterki' };
+      const ch = d.lps.checks || {};
+      const lb = [['Oględziny instalacji odgromowej' + (d.lps.cls ? ' (klasa LPS ' + d.lps.cls + ')' : ''), '']].concat(E.LPS_CHECKS.map(c => [c.label, st[ch[c.id]] || 'nie sprawdzano']));
+      doc.autoTable(Object.assign({}, baseTable, {
+        startY: yy, head: [lb[0].map((t, i) => i === 0 ? { content: t, colSpan: 2, styles: { halign: 'left' } } : null).filter(Boolean)], body: lb.slice(1),
+        styles: Object.assign({}, baseTable.styles, { fontSize: 8.5 }),
+        columnStyles: { 0: { cellWidth: 110, halign: 'left' }, 1: { cellWidth: 70 } },
+        didParseCell: data => { if (data.section === 'body' && data.column.index === 1 && data.cell.raw === 'stwierdzono usterki') { data.cell.styles.textColor = [192, 0, 0]; data.cell.styles.fontStyle = 'bold'; } }
+      }));
+      yy = doc.lastAutoTable.finalY + 4;
+      if ((d.lps.notes || '').trim()) {
+        doc.setFont('LS', 'normal'); doc.setFontSize(8.5);
+        const ls = doc.splitTextToSize('Uwagi: ' + d.lps.notes.trim(), doc.internal.pageSize.getWidth() - 2 * M);
+        doc.text(ls, M, yy + 2); yy += 4.2 * ls.length + 2;
+      }
+      yy += 4;
+    }
+    legend(doc, EARTH_LEGEND, yy);
+  }
   function pdfFooters(doc, p) {
     const n = doc.internal.getNumberOfPages();
     const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
@@ -507,6 +585,7 @@
         if (it === 'loop') pdfLoop(doc, p, d);
         if (it === 'iso') pdfIso(doc, p, d);
         if (it === 'rcd') pdfRcd(doc, p, d);
+        if (it === 'earth') pdfEarth(doc, p, d);
       } else {
         if (!first) doc.addPage();
         first = false;
@@ -575,5 +654,5 @@
     return parts.join('_') + '.' + ext;
   }
 
-  window.EXPORT = { buildXlsx, buildPdf, buildPdfDocs, buildDocx, fileName, LOOP_HEAD, ISO_HEAD, RCD_HEAD };
+  window.EXPORT = { buildXlsx, buildPdf, buildPdfDocs, buildDocx, fileName, LOOP_HEAD, ISO_HEAD, RCD_HEAD, EARTH_HEAD };
 })();
